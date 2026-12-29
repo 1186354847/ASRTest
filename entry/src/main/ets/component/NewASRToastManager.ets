@@ -81,7 +81,7 @@ export class NewASRToastManager implements SpeechAsrCallback {
     this.syncAreaToView()
 
     if (event.type === TouchType.Down) {
-      if (this.isLocked) {
+      if (this.isLocked || this.isFinishing) {
         return
       }
 
@@ -444,11 +444,19 @@ export class NewASRToastManager implements SpeechAsrCallback {
     const wavPath = this.getAudioSavePath()
     const mode = fs.OpenMode.TRUNC | fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE
     // 录音模块固定写入默认 PCM，这里只在语音返回时转换成调用方需要的 WAV 路径。
-    const inFile = fs.openSync(pcmPath, fs.OpenMode.READ_ONLY)
-    const outFile = fs.openSync(wavPath, mode)
-    const util = new PcmToWavUtil(samplingRate, channels)
-    const duration = await util.pcmToWav(inFile, outFile)
-    return new NewASRAudioResult(wavPath, duration)
+    const inFile: fs.File = await fs.open(pcmPath, fs.OpenMode.READ_ONLY)
+    try {
+      const outFile: fs.File = await fs.open(wavPath, mode)
+      try {
+        const util: PcmToWavUtil = new PcmToWavUtil(samplingRate, channels)
+        const duration: number = await util.pcmToWav(inFile, outFile)
+        return new NewASRAudioResult(wavPath, duration)
+      } finally {
+        await fs.close(outFile)
+      }
+    } finally {
+      await fs.close(inFile)
+    }
   }
 
   onBegin(): void {

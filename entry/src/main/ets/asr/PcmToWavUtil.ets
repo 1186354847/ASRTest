@@ -17,53 +17,51 @@ export class PcmToWavUtil {
 
   /**
    * pcm文件转wav文件函数
-   * @param src  源文件
-   * @param dest 目标文件
+   * 输入和输出文件由调用方关闭。
    */
   public async pcmToWav(inFile: fs.File, outFile: fs.File): Promise<number> {
-    // const inFile: fs.File = fs.openSync(src, fs.OpenMode.READ_ONLY);
-    // const outFile: fs.File = fs.openSync(dest, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
-    let byteRate = 16 * this.mSampleRate * this.mChannel / 8;
-    const inFileStat = fs.statSync(inFile.fd)
-    // 音频文件
-    let audioDataSize = inFileStat.size;
-    let totalDataLen = audioDataSize + 36;
-    // 1. wav 文件头编写
-    this.writeWaveFileHeader(outFile, audioDataSize, totalDataLen, byteRate);
-    // 2. 写入 pcm 数据
-    this.writePcmData(inFile, outFile, audioDataSize)
-    // 计算音频播放时长
-    let duration = audioDataSize / byteRate
-    return Math.round(duration)
+    const byteRate: number = 16 * this.mSampleRate * this.mChannel / 8;
+    const audioDataSize: number = (await fs.stat(inFile.fd)).size;
+    await this.writeWaveFileHeader(outFile, audioDataSize, audioDataSize + 36, byteRate);
+    await this.writePcmData(inFile, outFile, audioDataSize);
+    return Math.round(audioDataSize / byteRate);
   }
 
-  // pcm 数据写入到 pcm 文件函数
-  private writePcmData(inFile: fs.File, outFile: fs.File, audioDataSize: number) {
-    // 写入 pcm 数据
-    let readSize = 0
-    let data = new ArrayBuffer(audioDataSize);
-    let readOptions: ReadOptions = {
-      offset: readSize,
-      length: audioDataSize
-    };
-    let readLen = fs.readSync(inFile.fd, data, readOptions);
-    while (readLen > 0) {
+  private async writePcmData(inFile: fs.File, outFile: fs.File, audioDataSize: number): Promise<void> {
+    const data: ArrayBuffer = new ArrayBuffer(Math.min(audioDataSize, 128 * 1024));
+    let readSize: number = 0;
+    while (readSize < audioDataSize) {
+      const options: ReadOptions = {
+        offset: readSize,
+        length: Math.min(data.byteLength, audioDataSize - readSize)
+      };
+      const readLen: number = await fs.read(inFile.fd, data, options);
+      if (readLen === 0) {
+        throw new Error('Unexpected end of PCM file');
+      }
+      await this.writeAll(outFile, readLen === data.byteLength ? data : data.slice(0, readLen));
       readSize += readLen;
-      fs.writeSync(outFile.fd, data, { length: readLen });
-      readOptions.offset = readSize;
-      readLen = fs.readSync(inFile.fd, data, readOptions);
     }
-    fs.closeSync(inFile.fd)
-    fs.closeSync(outFile.fd)
+  }
+
+  private async writeAll(outFile: fs.File, data: ArrayBuffer): Promise<void> {
+    let written: number = 0;
+    while (written < data.byteLength) {
+      const size: number = await fs.write(outFile.fd, written === 0 ? data : data.slice(written));
+      if (size === 0) {
+        throw new Error('Failed to write WAV file');
+      }
+      written += size;
+    }
   }
 
   //写入wav文件头函数
-  private writeWaveFileHeader(
+  private async writeWaveFileHeader(
     out: fs.File,
     audioDataSize: number,
     totalDataLen: number,
     byteRate: number
-  ) {
+  ): Promise<void> {
     const header = new ArrayBuffer(44);
     const dv = new DataView(header);
     const bitsPerSample = 16; // 当前位深是16
@@ -87,9 +85,7 @@ export class PcmToWavUtil {
     this.writeString(dv, 36, 'data');
     dv.setUint32(40, audioDataSize, true); // 数据块大小
     // 写入
-    fs.writeSync(out.fd, new Uint8Array(header).buffer, {
-      length: 44
-    })
+    await this.writeAll(out, header);
   }
 
   private writeString(dv: DataView, offset: number, str: string) {
